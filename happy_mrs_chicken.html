@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <!-- 关键 meta 标签，禁止用户缩放，适配移动端微信 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>快乐鸡妈妈下蛋</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&display=swap');
+        
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #87CEEB; /* 天空蓝 */
+            touch-action: none; /* 禁止原生滚动和双击缩放 */
+            font-family: 'ZCOOL KuaiLe', 'Comic Sans MS', cursive, sans-serif;
+        }
+
+        #game-ui {
+            pointer-events: none; /* 让 UI 层不阻挡鼠标/触摸事件 */
+        }
+
+        /* 气泡动画 */
+        @keyframes popIn {
+            0% { transform: scale(0); opacity: 0; }
+            80% { transform: scale(1.1); opacity: 1; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+        
+        @keyframes float {
+            0% { transform: translateY(0px); }
+            50% { transform: translateY(-10px); }
+            100% { transform: translateY(0px); }
+        }
+
+        .speech-bubble {
+            animation: popIn 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards, float 3s ease-in-out infinite;
+        }
+    </style>
+</head>
+<body class="relative flex flex-col items-center select-none">
+
+    <!-- 背景装饰 -->
+    <div class="absolute bottom-0 w-full h-1/3 bg-green-400 border-t-8 border-green-500 rounded-t-[50%] -mb-10 pointer-events-none z-0"></div>
+    <div class="absolute bottom-0 w-full h-1/4 bg-green-500 rounded-t-[40%] -mb-10 pointer-events-none z-0"></div>
+
+    <!-- UI 层 -->
+    <div id="game-ui" class="absolute top-0 left-0 w-full h-full z-20 flex flex-col items-center justify-between p-6">
+        <!-- 分数板 -->
+        <div class="bg-white/90 border-4 border-yellow-400 rounded-3xl px-6 py-2 shadow-lg flex items-center gap-3">
+            <span class="text-3xl">🥚</span>
+            <span id="score-display" class="text-4xl font-bold text-yellow-600 drop-shadow-md">0</span>
+        </div>
+
+        <!-- AI 鸡妈妈气泡 (默认隐藏) -->
+        <div id="ai-bubble" class="hidden speech-bubble absolute top-24 max-w-[80%] bg-white border-4 border-pink-400 rounded-3xl p-4 shadow-xl text-center">
+            <p id="ai-text" class="text-lg font-bold text-pink-600 leading-snug">咕咕咕！</p>
+            <!-- 气泡小尾巴 -->
+            <div class="absolute -bottom-4 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[10px] border-r-[10px] border-t-[15px] border-l-transparent border-r-transparent border-t-pink-400"></div>
+            <div class="absolute -bottom-2 left-1/2 -translate-x-1/2 w-0 h-0 border-l-[6px] border-r-[6px] border-t-[10px] border-l-transparent border-r-transparent border-t-white"></div>
+        </div>
+
+        <!-- 提示文本 -->
+        <div id="hint-text" class="text-white text-xl font-bold drop-shadow-[0_2px_2px_rgba(0,0,0,0.5)] mb-8 animate-pulse">
+            点击任意位置让鸡妈妈下蛋！
+        </div>
+    </div>
+
+    <!-- 画布层 -->
+    <canvas id="gameCanvas" class="absolute top-0 left-0 w-full h-full z-10"></canvas>
+
+    <script>
+        // ==========================================
+        // 1. 游戏引擎与状态设定
+        // ==========================================
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreDisplay = document.getElementById('score-display');
+        const aiBubble = document.getElementById('ai-bubble');
+        const aiText = document.getElementById('ai-text');
+        const hintText = document.getElementById('hint-text');
+
+        let score = 0;
+        let eggs = [];
+        let particles = [];
+        
+        // 鸡妈妈对象
+        const chicken = {
+            x: window.innerWidth / 2,
+            y: window.innerHeight / 2,
+            targetX: window.innerWidth / 2,
+            targetY: window.innerHeight / 2,
+            speed: 0.15, // 移动平滑度
+            size: 60,
+            isMoving: false,
+            scaleX: 1 // 用于转向控制
+        };
+
+        // 自适应屏幕大小
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // ==========================================
+        // 2. 音效生成 (Web Audio API - 无需外部文件)
+        // ==========================================
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        
+        function playPopSound() {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            
+            // 下蛋的“啵”声设定
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(600, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(150, audioCtx.currentTime + 0.15);
+            
+            gainNode.gain.setValueAtTime(0.8, audioCtx.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.15);
+            
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.15);
+        }
+
+        // ==========================================
+        // 3. 游戏交互逻辑
+        // ==========================================
+        let hasStarted = false;
+
+        function handleInteract(e) {
+            e.preventDefault(); // 防止双击放大
+            if (!hasStarted) {
+                hintText.style.display = 'none';
+                hasStarted = true;
+            }
+
+            // 获取点击坐标 (兼容触摸和鼠标)
+            let clientX, clientY;
+            if (e.touches && e.touches.length > 0) {
+                clientX = e.touches[0].clientX;
+                clientY = e.touches[0].clientY;
+            } else {
+                clientX = e.clientX;
+                clientY = e.clientY;
+            }
+
+            // 设置鸡妈妈的新目标位置
+            chicken.targetX = clientX;
+            chicken.targetY = clientY;
+            chicken.isMoving = true;
+
+            // 鸡妈妈转向
+            if (chicken.targetX < chicken.x) {
+                chicken.scaleX = -1; // 面向左
+            } else {
+                chicken.scaleX = 1;  // 面向右
+            }
+        }
+
+        canvas.addEventListener('mousedown', handleInteract);
+        canvas.addEventListener('touchstart', handleInteract, { passive: false });
+
+        function layEgg() {
+            // 记录蛋的位置，加入一点随机偏移使其更自然
+            eggs.push({
+                x: chicken.x + (Math.random() * 10 - 5),
+                y: chicken.y + 20, // 蛋从底部出来
+                size: 0, // 用于出生动画
+                maxSize: 30
+            });
+            
+            // 增加分数
+            score++;
+            scoreDisplay.innerText = score;
+            
+            // 播放音效和特效
+            playPopSound();
+            createParticles(chicken.x, chicken.y + 20);
+
+            // 触发 AI 互动 (每 5 个蛋)
+            if (score > 0 && score % 5 === 0) {
+                triggerAIWisdom(score);
+            }
+        }
+
+        // 简单的粒子特效
+        function createParticles(x, y) {
+            for (let i = 0; i < 5; i++) {
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: (Math.random() - 0.5) * 4,
+                    vy: (Math.random() - 0.5) * 4 - 2,
+                    life: 1,
+                    color: ['#FFFFFF', '#FFD700', '#FFA500'][Math.floor(Math.random() * 3)]
+                });
+            }
+        }
+
+        // ==========================================
+        // 4. Gemini API 集成 (大模型功能)
+        // ==========================================
+        const apiKey = ""; // API Key 会由环境自动注入
+        let isFetchingAI = false;
+        let bubbleTimeout = null;
+
+        // 指数退避重试请求
+        async function fetchGeminiWithRetry(prompt, retries = 3) {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+            const payload = {
+                contents: [{ parts: [{ text: prompt }] }],
+                systemInstruction: { parts: [{ text: "你是一个专门为儿童游戏设计的AI助手。" }] }
+            };
+
+            for (let i = 0; i < retries; i++) {
+                try {
+                    const response = await fetch(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    
+                    if (!response.ok) throw new Error(`HTTP error! status: ${response.ok}`);
+                    const data = await response.json();
+                    return data.candidates?.[0]?.content?.parts?.[0]?.text || "咕咕咕！";
+                } catch (error) {
+                    const delay = Math.pow(2, i) * 1000;
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                }
+            }
+            return "咯咯哒！真棒！"; // 最终失败的后备文本
+        }
+
+        async function triggerAIWisdom(currentScore) {
+            if (!apiKey || isFetchingAI) return;
+            
+            isFetchingAI = true;
+            clearTimeout(bubbleTimeout);
+            
+            // 显示加载状态
+            aiText.innerText = "鸡妈妈思考中...";
+            aiBubble.classList.remove('hidden');
+
+            const prompt = `你现在是《小猪佩奇》里的“快乐鸡妈妈”（Happy Mrs. Chicken）。玩家刚刚点击屏幕让你下出了 ${currentScore} 个鸡蛋！请用非常简短、可爱、适合3-6岁儿童的语气（纯中文，最多15个字，不需要标点符号）夸奖玩家。只输出台词本身，不要出现“鸡妈妈”字眼或解释。例如：“哇你太厉害啦”、“继续加油哦宝宝”等。`;
+
+            let reply = "咯咯哒！太棒啦！";
+            try {
+                const aiReply = await fetchGeminiWithRetry(prompt);
+                if (aiReply) reply = aiReply.replace(/["“”]/g, '').trim(); // 清理可能的引号
+            } catch (e) {
+                console.error("AI 呼叫失败", e);
+            }
+
+            // 更新气泡内容
+            aiText.innerText = reply;
+            isFetchingAI = false;
+
+            // 3秒后隐藏气泡
+            bubbleTimeout = setTimeout(() => {
+                aiBubble.classList.add('hidden');
+            }, 3500);
+        }
+
+        // ==========================================
+        // 5. 渲染循环 (游戏主循环)
+        // ==========================================
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // 绘制所有的蛋
+            for (let i = 0; i < eggs.length; i++) {
+                const egg = eggs[i];
+                // 蛋的出生动画（逐渐变大）
+                if (egg.size < egg.maxSize) {
+                    egg.size += 2;
+                }
+                ctx.font = `${egg.size}px Arial`;
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.fillText('🥚', egg.x, egg.y);
+            }
+
+            // 绘制粒子特效
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                ctx.globalAlpha = p.life;
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+                ctx.fillStyle = p.color;
+                ctx.fill();
+                ctx.globalAlpha = 1.0;
+                
+                p.x += p.vx;
+                p.y += p.vy;
+                p.vy += 0.2; // 重力
+                p.life -= 0.05;
+                if (p.life <= 0) particles.splice(i, 1);
+            }
+
+            // 鸡妈妈移动逻辑 (Lerp 线性插值平滑移动)
+            if (chicken.isMoving) {
+                const dx = chicken.targetX - chicken.x;
+                const dy = chicken.targetY - chicken.y;
+                const distance = Math.sqrt(dx * dx + dy * dy);
+
+                if (distance < 5) {
+                    // 到达目的地，停止移动并下蛋
+                    chicken.x = chicken.targetX;
+                    chicken.y = chicken.targetY;
+                    chicken.isMoving = false;
+                    layEgg();
+                } else {
+                    chicken.x += dx * chicken.speed;
+                    chicken.y += dy * chicken.speed;
+                }
+            }
+
+            // 绘制鸡妈妈
+            ctx.save();
+            ctx.translate(chicken.x, chicken.y);
+            ctx.scale(chicken.scaleX, 1); // 根据移动方向翻转
+            
+            // 移动时让鸡稍微上下跳动模拟走路
+            let yOffset = 0;
+            if (chicken.isMoving) {
+                yOffset = Math.sin(Date.now() / 50) * 5; 
+            }
+            
+            ctx.font = `${chicken.size}px Arial`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText('🐔', 0, yOffset);
+            ctx.restore();
+
+            requestAnimationFrame(draw);
+        }
+
+        // 启动主循环
+        draw();
+
+    </script>
+</body>
+</html>
